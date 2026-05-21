@@ -3,6 +3,19 @@ import pytest
 from songslice.models import Section, SectionTimeline, TimelineValidationError
 
 
+def _single_section_timeline(**overrides):
+    values = {
+        "source_file": "song.wav",
+        "duration_seconds": 4.0,
+        "overall_confidence": 0.5,
+        "sections": [
+            Section(1, "A", 0.0, 4.0, 0.5, 0.5),
+        ],
+    }
+    values.update(overrides)
+    return SectionTimeline(**values)
+
+
 def test_timeline_serializes_structure_and_section_duration():
     timeline = SectionTimeline(
         source_file="song.wav",
@@ -78,3 +91,51 @@ def test_timeline_rejects_slightly_over_duration_section_end():
 
     with pytest.raises(TimelineValidationError, match="section ends after track duration"):
         timeline.validate()
+
+
+def test_timeline_sections_are_stored_immutably():
+    sections = [Section(1, "A", 0.0, 4.0, 0.5, 0.5)]
+    timeline = _single_section_timeline(sections=sections)
+
+    sections.append(Section(2, "B", 4.0, 5.0, 0.5, 0.5))
+
+    assert isinstance(timeline.sections, tuple)
+    assert len(timeline.sections) == 1
+    with pytest.raises(AttributeError):
+        timeline.sections.append(Section(2, "B", 4.0, 5.0, 0.5, 0.5))
+
+
+@pytest.mark.parametrize("duration_seconds", [float("nan"), float("inf")])
+def test_timeline_rejects_non_finite_duration(duration_seconds):
+    timeline = _single_section_timeline(duration_seconds=duration_seconds)
+
+    with pytest.raises(TimelineValidationError, match="duration_seconds must be finite"):
+        timeline.validate()
+
+
+@pytest.mark.parametrize("start_seconds", [float("nan"), float("inf")])
+def test_timeline_rejects_non_finite_section_start(start_seconds):
+    timeline = _single_section_timeline(
+        sections=[Section(1, "A", start_seconds, 4.0, 0.5, 0.5)]
+    )
+
+    with pytest.raises(TimelineValidationError, match="start_seconds must be finite"):
+        timeline.validate()
+
+
+@pytest.mark.parametrize("end_seconds", [float("nan"), float("inf")])
+def test_timeline_rejects_non_finite_section_end(end_seconds):
+    timeline = _single_section_timeline(
+        sections=[Section(1, "A", 0.0, end_seconds, 0.5, 0.5)]
+    )
+
+    with pytest.raises(TimelineValidationError, match="end_seconds must be finite"):
+        timeline.validate()
+
+
+@pytest.mark.parametrize("tolerance_seconds", [float("nan"), float("inf")])
+def test_timeline_rejects_non_finite_tolerance(tolerance_seconds):
+    timeline = _single_section_timeline()
+
+    with pytest.raises(TimelineValidationError, match="tolerance_seconds must be finite"):
+        timeline.validate(tolerance_seconds=tolerance_seconds)

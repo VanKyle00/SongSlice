@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any
+from math import isfinite
+from typing import Any, Sequence
 
 
 class TimelineValidationError(ValueError):
@@ -11,6 +12,11 @@ class TimelineValidationError(ValueError):
 def _require_confidence(name: str, value: float) -> None:
     if not 0.0 <= value <= 1.0:
         raise TimelineValidationError(f"{name} must be between 0.0 and 1.0")
+
+
+def _require_finite_seconds(name: str, value: float) -> None:
+    if not isfinite(value):
+        raise TimelineValidationError(f"{name} must be finite")
 
 
 @dataclass(frozen=True)
@@ -48,13 +54,18 @@ class SectionTimeline:
     source_file: str
     duration_seconds: float
     overall_confidence: float
-    sections: list[Section] = field(default_factory=list)
+    sections: Sequence[Section] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "sections", tuple(self.sections))
 
     @property
     def structure(self) -> str:
         return " ".join(section.label for section in self.sections)
 
     def validate(self, tolerance_seconds: float = 0.05) -> None:
+        _require_finite_seconds("duration_seconds", self.duration_seconds)
+        _require_finite_seconds("tolerance_seconds", tolerance_seconds)
         if self.duration_seconds <= 0:
             raise TimelineValidationError("duration_seconds must be positive")
         _require_confidence("overall_confidence", self.overall_confidence)
@@ -67,6 +78,8 @@ class SectionTimeline:
                 raise TimelineValidationError("section indexes must be sequential")
             if not section.label:
                 raise TimelineValidationError("section labels must be non-empty")
+            _require_finite_seconds("start_seconds", section.start_seconds)
+            _require_finite_seconds("end_seconds", section.end_seconds)
             if section.start_seconds < 0:
                 raise TimelineValidationError("section starts before track start")
             if section.end_seconds > self.duration_seconds:
@@ -86,7 +99,7 @@ class SectionTimeline:
         if abs(previous_end - self.duration_seconds) > tolerance_seconds:
             raise TimelineValidationError("timeline does not cover full track")
 
-    def with_sections(self, sections: list[Section]) -> "SectionTimeline":
+    def with_sections(self, sections: Sequence[Section]) -> "SectionTimeline":
         return replace(self, sections=sections)
 
     def to_dict(self) -> dict[str, Any]:
