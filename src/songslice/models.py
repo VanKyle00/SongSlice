@@ -67,9 +67,9 @@ class SectionTimeline:
                 raise TimelineValidationError("section indexes must be sequential")
             if not section.label:
                 raise TimelineValidationError("section labels must be non-empty")
-            if section.start_seconds < -tolerance_seconds:
+            if section.start_seconds < 0:
                 raise TimelineValidationError("section starts before track start")
-            if section.end_seconds > self.duration_seconds + tolerance_seconds:
+            if section.end_seconds > self.duration_seconds:
                 raise TimelineValidationError("section ends after track duration")
             if section.end_seconds <= section.start_seconds:
                 raise TimelineValidationError("section duration must be positive")

@@ -50,3 +50,31 @@ def test_timeline_rejects_gaps_larger_than_tolerance():
 
     with pytest.raises(TimelineValidationError, match="gap"):
         timeline.validate()
+
+
+def test_timeline_rejects_slightly_negative_section_start():
+    timeline = SectionTimeline(
+        source_file="song.wav",
+        duration_seconds=4.0,
+        overall_confidence=0.5,
+        sections=[
+            Section(1, "A", -0.01, 4.0, 0.5, 0.5),
+        ],
+    )
+
+    with pytest.raises(TimelineValidationError, match="section starts before track start"):
+        timeline.validate()
+
+
+def test_timeline_rejects_slightly_over_duration_section_end():
+    timeline = SectionTimeline(
+        source_file="song.wav",
+        duration_seconds=4.0,
+        overall_confidence=0.5,
+        sections=[
+            Section(1, "A", 0.0, 4.01, 0.5, 0.5),
+        ],
+    )
+
+    with pytest.raises(TimelineValidationError, match="section ends after track duration"):
+        timeline.validate()
