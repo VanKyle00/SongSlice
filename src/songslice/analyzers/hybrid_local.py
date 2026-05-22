@@ -46,9 +46,8 @@ class HybridLocalAnalyzer:
         self.config = config or AnalyzerConfig()
 
     def analyze(self, audio: np.ndarray, sr: int, source_file: str) -> SectionTimeline:
+        self._validate_inputs(audio, sr)
         duration = len(audio) / sr
-        if duration <= 0:
-            raise ValueError("audio duration must be positive")
 
         features = self._extract_features(audio, sr)
         boundaries, boundary_confidences = self._detect_boundaries(features, duration, sr)
@@ -66,6 +65,16 @@ class HybridLocalAnalyzer:
         timeline.validate(tolerance_seconds=0.15)
         return timeline
 
+    def _validate_inputs(self, audio: np.ndarray, sr: int) -> None:
+        if not sr > 0:
+            raise ValueError("sample rate must be positive")
+        if audio.ndim != 1:
+            raise ValueError("audio must be a 1-dimensional array")
+        if len(audio) == 0:
+            raise ValueError("audio must contain at least one sample")
+        if not np.all(np.isfinite(audio)):
+            raise ValueError("audio samples must be finite")
+
     def _extract_features(self, audio: np.ndarray, sr: int) -> np.ndarray:
         hop = self.config.hop_length
         mfcc = librosa.feature.mfcc(y=audio, sr=sr, n_mfcc=13, hop_length=hop)[1:]
@@ -81,6 +90,8 @@ class HybridLocalAnalyzer:
         sr: int,
     ) -> tuple[list[float], dict[float, float]]:
         min_gap = self.config.min_section_seconds
+        if self.config.max_sections == 1:
+            return [0.0, duration], {0.0: 0.7, duration: 0.7}
         if duration <= min_gap * 1.5 or features.shape[1] < 4:
             return [0.0, duration], {0.0: 0.6, duration: 0.6}
 
