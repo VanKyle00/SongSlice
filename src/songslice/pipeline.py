@@ -42,7 +42,9 @@ def write_metadata(timeline: SectionTimeline, output_dir: str | Path) -> tuple[P
                 "boundary_confidence",
                 "group_confidence",
                 "slice_file",
+                "snapped_to_beat",
             ],
+            extrasaction="ignore",
         )
         writer.writeheader()
         for section in timeline.sections:
@@ -58,6 +60,8 @@ def analyze_file(
     target_sr: int = 22050,
     min_section_seconds: float = 8.0,
     max_sections: int = 16,
+    harmonic_similarity_threshold: float = 0.5,
+    timbral_similarity_threshold: float = 0.5,
 ) -> AnalysisResult:
     source_path = Path(input_path)
     output_path = Path(output_dir)
@@ -66,6 +70,8 @@ def analyze_file(
         AnalyzerConfig(
             min_section_seconds=min_section_seconds,
             max_sections=max_sections,
+            harmonic_similarity_threshold=harmonic_similarity_threshold,
+            timbral_similarity_threshold=timbral_similarity_threshold,
         )
     )
     timeline = analyzer.analyze(audio, sr, source_path.name)

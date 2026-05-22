@@ -17,6 +17,8 @@ class AnalyzerConfig:
     checkerboard_half_beats: int = 16
     boundary_snap_beats: int = 2
     max_groups: int = 8
+    harmonic_similarity_threshold: float = 0.5
+    timbral_similarity_threshold: float = 0.5
 
     def __post_init__(self) -> None:
         if not self.min_section_seconds > 0:
@@ -31,6 +33,10 @@ class AnalyzerConfig:
             raise ValueError("boundary_snap_beats must be non-negative")
         if not self.max_groups >= 2:
             raise ValueError("max_groups must be at least 2")
+        if not 0.0 < self.harmonic_similarity_threshold <= 1.0:
+            raise ValueError("harmonic_similarity_threshold must be in (0, 1]")
+        if not 0.0 < self.timbral_similarity_threshold <= 1.0:
+            raise ValueError("timbral_similarity_threshold must be in (0, 1]")
 
 
 class Analyzer(Protocol):

@@ -38,6 +38,20 @@ def analyze(
     out: Path = typer.Option(Path("exports"), "--out", "-o", help="Output directory."),
     min_section_seconds: float = typer.Option(8.0, min=0.001, help="Minimum section duration."),
     max_sections: int = typer.Option(16, min=1, help="Maximum number of sections."),
+    harm_threshold: float = typer.Option(
+        0.5,
+        "--harm-threshold",
+        min=0.001,
+        max=1.0,
+        help="Mean harmonic Pearson-correlation threshold for grouping two sections.",
+    ),
+    timb_threshold: float = typer.Option(
+        0.5,
+        "--timb-threshold",
+        min=0.001,
+        max=1.0,
+        help="Mean timbral Pearson-correlation threshold for grouping two sections.",
+    ),
 ) -> None:
     """Analyze an audio file and export A/B/C slices plus metadata."""
     result = analyze_file(
@@ -45,6 +59,8 @@ def analyze(
         out,
         min_section_seconds=min_section_seconds,
         max_sections=max_sections,
+        harmonic_similarity_threshold=harm_threshold,
+        timbral_similarity_threshold=timb_threshold,
     )
     typer.echo(f"Detected structure: {result.timeline.structure}")
     typer.echo(f"Exported {len(result.timeline.sections)} slices to {result.output_dir}")

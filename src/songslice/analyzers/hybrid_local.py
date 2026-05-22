@@ -1,14 +1,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import librosa
 import numpy as np
 from scipy.signal import find_peaks
-from sklearn.cluster import KMeans
-from sklearn.metrics import silhouette_samples
 
 from songslice.analyzers.base import AnalyzerConfig
 from songslice.models import Section, SectionTimeline
@@ -34,9 +32,12 @@ class _BeatContext:
 
 @dataclass(frozen=True)
 class _Features:
-    chroma_beat: np.ndarray
-    mfcc_beat: np.ndarray
-    frame_times: np.ndarray  # seconds, length n_frames
+    chroma_beat: np.ndarray       # (12, n_segments)
+    mfcc_beat: np.ndarray         # (12, n_segments)
+    rms_beat: np.ndarray          # (1,  n_segments)
+    centroid_beat: np.ndarray     # (1,  n_segments)
+    harmonic_rms_beat: np.ndarray # (1,  n_segments) — voice-activity proxy
+    frame_times: np.ndarray       # seconds, length n_segments
     beat: _BeatContext
 
 
@@ -59,6 +60,8 @@ class HybridLocalAnalyzer:
                 "checkerboard_half_beats": self.config.checkerboard_half_beats,
                 "boundary_snap_beats": self.config.boundary_snap_beats,
                 "max_groups": self.config.max_groups,
+                "harmonic_similarity_threshold": self.config.harmonic_similarity_threshold,
+                "timbral_similarity_threshold": self.config.timbral_similarity_threshold,
             },
         }
 
@@ -79,6 +82,8 @@ class HybridLocalAnalyzer:
             boundary_confidences=boundary_confidences,
             duration=duration,
         )
+        sections = self._merge_adjacent_duplicates(sections)
+        sections = self._apply_intro_label(sections, features)
 
         confidence_values = [
             (section.boundary_confidence + section.group_confidence) / 2 for section in sections
@@ -138,34 +143,76 @@ class HybridLocalAnalyzer:
 
         chroma = librosa.feature.chroma_cens(y=harmonic, sr=sr, hop_length=hop)
         mfcc = librosa.feature.mfcc(y=audio, sr=sr, n_mfcc=13, hop_length=hop)[1:]
+        rms = librosa.feature.rms(y=audio, hop_length=hop)
+        centroid = librosa.feature.spectral_centroid(y=audio, sr=sr, hop_length=hop)
+        # Harmonic RMS as a proxy for voice/melodic activity. After HPSS the
+        # harmonic component carries vocals and pitched instruments while
+        # transients (drums) live in the percussive component. Energy here
+        # tracks vocal presence and register changes.
+        harmonic_rms = librosa.feature.rms(y=harmonic, hop_length=hop)
 
-        beat = self._track_beats(percussive, sr, hop, n_frames=mfcc.shape[1])
+        # Align lengths: librosa features can be one frame off depending on input length.
+        n_raw = min(
+            chroma.shape[1],
+            mfcc.shape[1],
+            rms.shape[1],
+            centroid.shape[1],
+            harmonic_rms.shape[1],
+        )
+        chroma = chroma[:, :n_raw]
+        mfcc = mfcc[:, :n_raw]
+        rms = rms[:, :n_raw]
+        centroid = centroid[:, :n_raw]
+        harmonic_rms = harmonic_rms[:, :n_raw]
+
+        beat = self._track_beats(percussive, sr, hop, n_frames=n_raw)
 
         if beat.use_beat_sync:
             chroma_beat = librosa.util.sync(chroma, beat.beat_frames, aggregate=np.median)
             mfcc_beat = librosa.util.sync(mfcc, beat.beat_frames, aggregate=np.median)
+            rms_beat = librosa.util.sync(rms, beat.beat_frames, aggregate=np.median)
+            centroid_beat = librosa.util.sync(centroid, beat.beat_frames, aggregate=np.median)
+            harmonic_rms_beat = librosa.util.sync(
+                harmonic_rms, beat.beat_frames, aggregate=np.median
+            )
             # librosa.util.sync with pad=True (the default) emits one column per segment
             # between [0, beat_frames[0], beat_frames[1], ..., beat_frames[-1], n_frames].
             # frame_times are the midpoints of those segments.
             boundary_frames = np.concatenate(
-                ([0], beat.beat_frames, [mfcc.shape[1]])
+                ([0], beat.beat_frames, [n_raw])
             ).astype(int)
             boundary_times = librosa.frames_to_time(boundary_frames, sr=sr, hop_length=hop)
             frame_times = (boundary_times[:-1] + boundary_times[1:]) / 2.0
             if frame_times.shape[0] != chroma_beat.shape[1]:
                 # Defensive: librosa version differences. Truncate to whichever is shorter.
-                n = min(frame_times.shape[0], chroma_beat.shape[1], mfcc_beat.shape[1])
+                n = min(
+                    frame_times.shape[0],
+                    chroma_beat.shape[1],
+                    mfcc_beat.shape[1],
+                    rms_beat.shape[1],
+                    centroid_beat.shape[1],
+                    harmonic_rms_beat.shape[1],
+                )
                 frame_times = frame_times[:n]
                 chroma_beat = chroma_beat[:, :n]
                 mfcc_beat = mfcc_beat[:, :n]
+                rms_beat = rms_beat[:, :n]
+                centroid_beat = centroid_beat[:, :n]
+                harmonic_rms_beat = harmonic_rms_beat[:, :n]
         else:
             chroma_beat = chroma
             mfcc_beat = mfcc
-            frame_times = librosa.frames_to_time(np.arange(mfcc.shape[1]), sr=sr, hop_length=hop)
+            rms_beat = rms
+            centroid_beat = centroid
+            harmonic_rms_beat = harmonic_rms
+            frame_times = librosa.frames_to_time(np.arange(n_raw), sr=sr, hop_length=hop)
 
         return _Features(
             chroma_beat=chroma_beat,
             mfcc_beat=mfcc_beat,
+            rms_beat=rms_beat,
+            centroid_beat=centroid_beat,
+            harmonic_rms_beat=harmonic_rms_beat,
             frame_times=frame_times,
             beat=beat,
         )
@@ -245,10 +292,30 @@ class HybridLocalAnalyzer:
         )
         peak_indexes, _ = find_peaks(novelty, distance=min_distance_frames)
         peak_indexes = [idx for idx in peak_indexes if 0 < idx < n_frames - 1]
-        ranked = sorted(peak_indexes, key=lambda idx: novelty[idx], reverse=True)
+
+        # Vocal-change boost: a boundary where harmonic (voice-bearing) energy
+        # shifts substantially before vs after is more likely a real section
+        # change than a boundary where the harmonic content is continuous
+        # (e.g. a drum entry over sustained vocals).
+        vocal_change = self._vocal_change_at_peaks(features, peak_indexes, n_frames)
+        max_change = float(np.max(vocal_change)) if vocal_change.size else 1.0
+        if max_change <= 0:
+            max_change = 1.0
+        boosted_score = np.array(
+            [
+                novelty[idx] * (1.0 + 0.6 * vocal_change[k] / max_change)
+                for k, idx in enumerate(peak_indexes)
+            ]
+        )
+        ranked = sorted(
+            range(len(peak_indexes)),
+            key=lambda k: boosted_score[k],
+            reverse=True,
+        )
+        ranked_indexes = [peak_indexes[k] for k in ranked]
 
         selected_times: list[float] = []
-        for idx in ranked:
+        for idx in ranked_indexes:
             time = float(features.frame_times[idx])
             if time < self.config.min_section_seconds or duration - time < self.config.min_section_seconds:
                 continue
@@ -266,6 +333,40 @@ class HybridLocalAnalyzer:
             confidences[time] = float(np.clip(novelty[idx] / max(max_novelty, 1e-6), 0.1, 1.0))
 
         return [0.0, *sorted(selected_times), duration], confidences
+
+    def _vocal_change_at_peaks(
+        self,
+        features: _Features,
+        peak_indexes: list[int],
+        n_frames: int,
+    ) -> np.ndarray:
+        """For each candidate peak, compute the absolute log-energy difference
+        of the harmonic component before vs after the peak. Boundaries where
+        vocals enter, leave, or shift register score higher; boundaries where
+        vocals continue unchanged score near zero.
+
+        We use log RMS so a 2x energy change registers the same magnitude
+        whether the absolute level is low or high.
+        """
+        if not peak_indexes:
+            return np.zeros(0, dtype=float)
+        harmonic_rms = features.harmonic_rms_beat[0]
+        if harmonic_rms.size == 0:
+            return np.zeros(len(peak_indexes), dtype=float)
+        log_rms = np.log(np.maximum(harmonic_rms, 1e-8))
+        # Window: roughly the time of a phrase, capped to a fraction of the
+        # track so very short songs still work.
+        window = max(2, min(int(0.25 * n_frames), 16))
+        out = np.zeros(len(peak_indexes), dtype=float)
+        for k, idx in enumerate(peak_indexes):
+            lo = max(0, idx - window)
+            hi = min(n_frames, idx + window)
+            if idx - lo < 1 or hi - idx < 1:
+                continue
+            before = log_rms[lo:idx]
+            after = log_rms[idx:hi]
+            out[k] = float(abs(after.mean() - before.mean()))
+        return out
 
     def _checkerboard_kernel(self, half: int) -> np.ndarray:
         size = 2 * half
@@ -325,78 +426,278 @@ class HybridLocalAnalyzer:
         unique_sorted = sorted(dict.fromkeys(out))
         return unique_sorted, snapped
 
-    def _segment_vector(
-        self, features: np.ndarray, frame_times: np.ndarray, start: float, end: float
-    ) -> np.ndarray:
-        mask = (frame_times >= start) & (frame_times < end)
-        if not np.any(mask):
-            nearest = int(np.argmin(np.abs(frame_times - start)))
-            return features[:, nearest]
-        return features[:, mask].mean(axis=1)
+    def _segment_blocks(
+        self,
+        features: _Features,
+        boundaries: list[float],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return (harmonic_blocks, timbral_blocks) for each segment.
 
-    def _assign_labels(self, segment_vectors: np.ndarray) -> tuple[list[str], list[float]]:
-        n_segments = segment_vectors.shape[0]
-        if n_segments < 2:
+        harmonic_block: chroma mean (12) + chroma std (12) = 24 dims.
+        timbral_block:  mfcc mean (12) + mfcc std (12) +
+                        log-rms mean (1) + log-rms std (1) +
+                        centroid mean (1) + centroid std (1) = 28 dims.
+        """
+        frame_times = features.frame_times
+        log_rms = np.log(np.maximum(features.rms_beat, 1e-8))
+        log_centroid = np.log(np.maximum(features.centroid_beat, 1e-8))
+
+        harmonic_blocks: list[np.ndarray] = []
+        timbral_blocks: list[np.ndarray] = []
+
+        for start, end in zip(boundaries, boundaries[1:]):
+            mask = (frame_times >= start) & (frame_times < end)
+            if not np.any(mask):
+                nearest = int(np.argmin(np.abs(frame_times - start)))
+                mask = np.zeros_like(frame_times, dtype=bool)
+                mask[nearest] = True
+
+            chroma_seg = features.chroma_beat[:, mask]
+            mfcc_seg = features.mfcc_beat[:, mask]
+            rms_seg = log_rms[:, mask]
+            centroid_seg = log_centroid[:, mask]
+
+            harmonic = np.concatenate(
+                [chroma_seg.mean(axis=1), chroma_seg.std(axis=1)]
+            )
+            timbral = np.concatenate(
+                [
+                    mfcc_seg.mean(axis=1),
+                    mfcc_seg.std(axis=1),
+                    rms_seg.mean(axis=1),
+                    rms_seg.std(axis=1),
+                    centroid_seg.mean(axis=1),
+                    centroid_seg.std(axis=1),
+                ]
+            )
+            harmonic_blocks.append(harmonic)
+            timbral_blocks.append(timbral)
+
+        return np.vstack(harmonic_blocks), np.vstack(timbral_blocks)
+
+    def _cosine_similarity_matrix(self, vectors: np.ndarray) -> np.ndarray:
+        # Subtract the per-feature mean across segments. Without this, MFCC and
+        # chroma share a large song-level DC offset that crams off-diagonal
+        # cosines into a narrow band near 1, so segments look spuriously
+        # similar. Centering turns cosine into Pearson correlation between
+        # segments and spreads the dynamic range over the full [-1, 1].
+        if vectors.shape[0] >= 2:
+            centered = vectors - vectors.mean(axis=0, keepdims=True)
+        else:
+            centered = vectors
+        norms = np.linalg.norm(centered, axis=1, keepdims=True)
+        normalized = centered / np.maximum(norms, 1e-9)
+        sim = normalized @ normalized.T
+        return np.clip(sim, -1.0, 1.0)
+
+    def _group_segments(
+        self,
+        harm_sim: np.ndarray,
+        timb_sim: np.ndarray,
+    ) -> tuple[list[list[int]], np.ndarray]:
+        """Two-axis average-linkage agglomerative grouping.
+
+        Two groups merge iff their cross-group MEAN harmonic and MEAN timbral
+        similarity both meet their thresholds (each axis evaluated
+        independently). Among eligible merges we greedily pick the one with
+        the highest combined cross-mean score until no eligible merges remain.
+        Average linkage tolerates a few low-similarity outlier pairs (e.g. a
+        chorus iteration with extra ad-libs), unlike complete linkage which
+        would refuse the merge.
+
+        Once that converges, ``max_groups`` is enforced by repeatedly merging
+        whichever two remaining groups have the highest combined cross-mean
+        score, regardless of threshold, until the cap is met.
+        """
+        n = harm_sim.shape[0]
+        harm_pos = np.clip(harm_sim, 0.0, 1.0)
+        timb_pos = np.clip(timb_sim, 0.0, 1.0)
+        combined = harm_pos * timb_pos
+
+        groups: list[list[int]] = [[i] for i in range(n)]
+
+        def cross_means(a_members: list[int], b_members: list[int]) -> tuple[float, float]:
+            h = float(np.mean([harm_sim[i, j] for i in a_members for j in b_members]))
+            t = float(np.mean([timb_sim[i, j] for i in a_members for j in b_members]))
+            return h, t
+
+        def cross_combined(a_members: list[int], b_members: list[int]) -> float:
+            return float(np.mean([combined[i, j] for i in a_members for j in b_members]))
+
+        while True:
+            best_score = -1.0
+            best_pair: tuple[int, int] | None = None
+            for a in range(len(groups)):
+                for b in range(a + 1, len(groups)):
+                    h_mean, t_mean = cross_means(groups[a], groups[b])
+                    if h_mean < self.config.harmonic_similarity_threshold:
+                        continue
+                    if t_mean < self.config.timbral_similarity_threshold:
+                        continue
+                    score = cross_combined(groups[a], groups[b])
+                    if score > best_score:
+                        best_score = score
+                        best_pair = (a, b)
+            if best_pair is None:
+                break
+            a, b = best_pair
+            groups[a].extend(groups[b])
+            groups.pop(b)
+
+        while len(groups) > self.config.max_groups:
+            best_score = -1.0
+            best_pair = None
+            for a in range(len(groups)):
+                for b in range(a + 1, len(groups)):
+                    score = cross_combined(groups[a], groups[b])
+                    if score > best_score:
+                        best_score = score
+                        best_pair = (a, b)
+            if best_pair is None:
+                break
+            a, b = best_pair
+            groups[a].extend(groups[b])
+            groups.pop(b)
+
+        return groups, combined
+
+    def _assign_labels(
+        self,
+        harmonic_blocks: np.ndarray,
+        timbral_blocks: np.ndarray,
+    ) -> tuple[list[str], list[float]]:
+        n = harmonic_blocks.shape[0]
+        if n < 2:
             return ["A"], [0.7]
 
-        # Per-segment cosine-similarity affinity matrix (the segment-level R).
-        norms = np.linalg.norm(segment_vectors, axis=1, keepdims=True)
-        normalized = segment_vectors / np.maximum(norms, 1e-9)
-        affinity = normalized @ normalized.T
-        affinity = np.clip(affinity, 0.0, 1.0)
-        np.fill_diagonal(affinity, 0.0)
+        harm_sim = self._cosine_similarity_matrix(harmonic_blocks)
+        timb_sim = self._cosine_similarity_matrix(timbral_blocks)
+        groups, combined = self._group_segments(harm_sim, timb_sim)
 
-        # Path enhancement: temporally adjacent segments get a small connectivity bonus
-        # so the Laplacian respects sequential structure (McFee & Ellis 2014).
-        path_bonus = 0.1
-        for i in range(n_segments - 1):
-            affinity[i, i + 1] = max(affinity[i, i + 1], path_bonus)
-            affinity[i + 1, i] = max(affinity[i + 1, i], path_bonus)
+        # Segment -> group index.
+        segment_to_group: dict[int, int] = {}
+        for gid, members in enumerate(groups):
+            for member in members:
+                segment_to_group[member] = gid
 
-        # Normalized graph Laplacian and its eigenvectors.
-        from scipy.sparse.csgraph import laplacian
+        # Letter assignment in temporal order.
+        next_letter_index = 0
+        group_letter: dict[int, str] = {}
+        labels: list[str] = []
+        for i in range(n):
+            gid = segment_to_group[i]
+            if gid not in group_letter:
+                group_letter[gid] = _letter(next_letter_index)
+                next_letter_index += 1
+            labels.append(group_letter[gid])
 
-        L = laplacian(affinity, normed=True)
-        # eigh sorts eigenvalues ascending; columns of vecs are eigenvectors.
-        _, vecs = np.linalg.eigh(L)
+        # Per-segment group confidence.
+        confidences: list[float] = []
+        for i in range(n):
+            group = groups[segment_to_group[i]]
+            if len(group) > 1:
+                others = [j for j in group if j != i]
+                # Worst combined score within the group: honest about marginal fits.
+                confidences.append(float(min(combined[i, j] for j in others)))
+            else:
+                others = [j for j in range(n) if j != i]
+                if not others:
+                    confidences.append(0.7)
+                else:
+                    # Singleton confidence: how clearly distinct from everything else.
+                    confidences.append(float(1.0 - max(combined[i, j] for j in others)))
 
-        # silhouette_samples requires strictly n_labels < n_samples, so cap k at n_segments - 1.
-        max_k = min(self.config.max_groups, n_segments - 1)
-        best_silhouette = -2.0
-        best_labels = np.zeros(n_segments, dtype=int)
-        best_per_sample = np.zeros(n_segments, dtype=float)
+        return labels, [float(np.clip(c, 0.0, 1.0)) for c in confidences]
 
-        for k in range(2, max_k + 1):
-            embedding = vecs[:, :k]
-            row_norms = np.linalg.norm(embedding, axis=1, keepdims=True)
-            embedding = embedding / np.maximum(row_norms, 1e-9)
+    def _apply_intro_label(
+        self, sections: list[Section], features: _Features
+    ) -> list[Section]:
+        """Relabel the first section ``Intro`` when it's an instrumental lead-in
+        followed by a vocal section.
 
-            model = KMeans(n_clusters=k, n_init=10, random_state=0)
-            labels = model.fit_predict(embedding)
-            if len(set(labels)) < 2:
-                continue
-            # silhouette_samples requires n_labels < n_samples strictly.
-            if len(set(labels)) >= n_segments:
-                continue
-            per_sample = silhouette_samples(embedding, labels)
-            mean_silhouette = float(np.mean(per_sample))
-            if mean_silhouette > best_silhouette:
-                best_silhouette = mean_silhouette
-                best_labels = labels
-                best_per_sample = per_sample
+        We use two signals together:
 
-        if best_silhouette == -2.0:
-            return ["A"] * n_segments, [0.5] * n_segments
+        1. **MFCC mid-coefficient variability** as a proxy for vocals. Voices
+           wiggle the spectral envelope as syllables change; instruments
+           (synth pads, sustained chords, drones) hold steadier. So a section
+           with notably lower MFCC[2..5] std than the next section is
+           comparatively more instrumental.
 
-        cluster_letter: dict[int, str] = {}
-        out_labels: list[str] = []
-        for cluster_id in best_labels:
-            if int(cluster_id) not in cluster_letter:
-                cluster_letter[int(cluster_id)] = _letter(len(cluster_letter))
-            out_labels.append(cluster_letter[int(cluster_id)])
+        2. **Cross-section feature difference.** If section 0 and section 1
+           are already similar (the main song is just continuing), we don't
+           rebrand the opener — there's no clear instrumental→vocal step.
+        """
+        if len(sections) < 2:
+            return sections
 
-        confidences = [float(np.clip((value + 1.0) / 2.0, 0.0, 1.0)) for value in best_per_sample]
-        return out_labels, confidences
+        frame_times = features.frame_times
+        mfcc = features.mfcc_beat  # (12, n_segments)
+
+        def section_mfcc_variability(start: float, end: float) -> float:
+            mask = (frame_times >= start) & (frame_times < end)
+            if not np.any(mask) or int(mask.sum()) < 2:
+                return 0.0
+            # Per-coefficient std across the section's beat frames, averaged
+            # over the mid-formant MFCC dims (1..5 of the mfcc[1:] block,
+            # which were the original 2..6 MFCC coefficients). Voice activity
+            # tends to live there.
+            return float(mfcc[1:5, mask].std(axis=1).mean())
+
+        first_var = section_mfcc_variability(
+            sections[0].start_seconds, sections[0].end_seconds
+        )
+        second_var = section_mfcc_variability(
+            sections[1].start_seconds, sections[1].end_seconds
+        )
+
+        # Need section 1 to be NOTABLY less spectrally active than section 2.
+        # A small relative gap can come from noise alone, so require a clear
+        # ratio.
+        if second_var <= 0 or first_var / max(second_var, 1e-8) > 0.75:
+            return sections
+
+        # Also require that the two sections are feature-different on at least
+        # one axis. Otherwise the song just continues and there's no obvious
+        # instrumental→vocal step.
+        boundaries = [s.start_seconds for s in sections] + [sections[-1].end_seconds]
+        harm_blocks, timb_blocks = self._segment_blocks(features, boundaries)
+        harm_sim = self._cosine_similarity_matrix(harm_blocks)
+        timb_sim = self._cosine_similarity_matrix(timb_blocks)
+        if harm_sim[0, 1] > 0.5 and timb_sim[0, 1] > 0.5:
+            return sections
+
+        new_first = replace(sections[0], label="Intro")
+        return [new_first, *sections[1:]]
+
+    def _merge_adjacent_duplicates(self, sections: list[Section]) -> list[Section]:
+        """Collapse consecutive sections that share a label into one section.
+
+        The internal boundary disappears; the merged section spans both. The
+        surviving end boundary's confidence and beat-snap flag are kept (that
+        boundary still exists in the output). Group confidence is averaged
+        across the merged segments because they were placed in the same group
+        by the analyzer.
+        """
+        if len(sections) <= 1:
+            return list(sections)
+
+        merged: list[Section] = [sections[0]]
+        for section in sections[1:]:
+            prev = merged[-1]
+            if prev.label == section.label:
+                merged[-1] = replace(
+                    prev,
+                    end_seconds=section.end_seconds,
+                    boundary_confidence=section.boundary_confidence,
+                    group_confidence=round(
+                        (prev.group_confidence + section.group_confidence) / 2.0, 4
+                    ),
+                    snapped_to_beat=section.snapped_to_beat,
+                )
+            else:
+                merged.append(section)
+
+        return [replace(s, index=i + 1) for i, s in enumerate(merged)]
 
     def _build_sections(
         self,
@@ -407,21 +708,8 @@ class HybridLocalAnalyzer:
         duration: float,
     ) -> list[Section]:
         n_segments = len(boundaries) - 1
-        chroma_segment_vectors = np.vstack(
-            [
-                self._segment_vector(features.chroma_beat, features.frame_times, start, end)
-                for start, end in zip(boundaries, boundaries[1:])
-            ]
-        )
-        mfcc_segment_vectors = np.vstack(
-            [
-                self._segment_vector(features.mfcc_beat, features.frame_times, start, end)
-                for start, end in zip(boundaries, boundaries[1:])
-            ]
-        )
-        combined = np.hstack([chroma_segment_vectors, mfcc_segment_vectors])
-
-        labels, group_confidences = self._assign_labels(combined)
+        harmonic_blocks, timbral_blocks = self._segment_blocks(features, boundaries)
+        labels, group_confidences = self._assign_labels(harmonic_blocks, timbral_blocks)
         if len(labels) != n_segments:
             labels = (labels * n_segments)[:n_segments]
             group_confidences = (group_confidences * n_segments)[:n_segments]

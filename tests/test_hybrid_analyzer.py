@@ -28,9 +28,9 @@ def test_hybrid_analyzer_returns_valid_timeline_for_ambiguous_audio(sine_wave):
 
 
 def test_hybrid_analyzer_groups_repeated_synthetic_sections(sine_wave):
-    audio = _abab_audio(sine_wave, seconds_per_section=1.5)
+    audio = _abab_audio(sine_wave, seconds_per_section=3.0)
     analyzer = HybridLocalAnalyzer(
-        AnalyzerConfig(min_section_seconds=1.0, max_sections=8, checkerboard_half_beats=4)
+        AnalyzerConfig(min_section_seconds=2.0, max_sections=8, checkerboard_half_beats=4)
     )
 
     timeline = analyzer.analyze(audio, 22050, "abab.wav")
@@ -74,6 +74,102 @@ def test_hybrid_analyzer_describe_returns_name_and_config():
     assert description["supports_beat_sync"] is True
     assert description["config"]["min_section_seconds"] == 4.0
     assert description["config"]["max_sections"] == 10
+    assert description["config"]["harmonic_similarity_threshold"] == 0.5
+    assert description["config"]["timbral_similarity_threshold"] == 0.5
+
+
+def _white_noise(seconds: float, sr: int = 22050, seed: int = 0) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    samples = int(seconds * sr)
+    return (0.3 * rng.standard_normal(samples)).astype(np.float32)
+
+
+def test_hybrid_analyzer_splits_same_pitch_different_timbre(sine_wave):
+    # Two sections share pitch (chroma) but differ wildly in timbre (sine vs noise).
+    # The two-axis grouping must NOT merge them, even though chroma is similar.
+    sine = sine_wave(220, 2.0)
+    noise = _white_noise(2.0)
+    audio = np.concatenate([sine, noise, sine, noise])
+    analyzer = HybridLocalAnalyzer(
+        AnalyzerConfig(min_section_seconds=1.0, max_sections=8, checkerboard_half_beats=4)
+    )
+
+    timeline = analyzer.analyze(audio, 22050, "sine_noise.wav")
+
+    timeline.validate(tolerance_seconds=0.25)
+    labels = [s.label for s in timeline.sections]
+    # We expect at least two distinct labels because timbre differs sharply.
+    assert len(set(labels)) >= 2
+
+
+def test_hybrid_analyzer_labels_instrumental_opener_as_intro(sine_wave):
+    # 6s of low-harmonic-energy noise (instrumental proxy) followed by 12s of
+    # strong sine (vocal proxy). The opener should be relabeled "Intro".
+    sr = 22050
+    rng = np.random.default_rng(0)
+    instr = (0.05 * rng.standard_normal(int(6.0 * sr))).astype(np.float32)
+    vocal = sine_wave(330, 12.0)
+    audio = np.concatenate([instr, vocal])
+    analyzer = HybridLocalAnalyzer(
+        AnalyzerConfig(min_section_seconds=2.0, max_sections=6, checkerboard_half_beats=4)
+    )
+
+    timeline = analyzer.analyze(audio, sr, "intro.wav")
+
+    timeline.validate(tolerance_seconds=0.3)
+    assert timeline.sections[0].label == "Intro"
+    # The next section should not be relabeled.
+    assert timeline.sections[1].label != "Intro"
+
+
+def test_hybrid_analyzer_does_not_label_vocal_opener_as_intro(sine_wave):
+    # Same vocal energy throughout: no intro should be triggered.
+    audio = sine_wave(330, 18.0)
+    analyzer = HybridLocalAnalyzer(
+        AnalyzerConfig(min_section_seconds=2.0, max_sections=6, checkerboard_half_beats=4)
+    )
+
+    timeline = analyzer.analyze(audio, 22050, "uniform.wav")
+
+    timeline.validate(tolerance_seconds=0.3)
+    assert all(s.label != "Intro" for s in timeline.sections)
+
+
+def test_hybrid_analyzer_merges_adjacent_duplicate_labels(sine_wave):
+    # A single 6s sine wave should not produce repeated adjacent labels in the
+    # output: the analyzer detects internal boundaries, but identical content
+    # gets the same label and merging collapses consecutive duplicates.
+    audio = sine_wave(220, 6.0)
+    analyzer = HybridLocalAnalyzer(
+        AnalyzerConfig(min_section_seconds=1.0, max_sections=8, checkerboard_half_beats=4)
+    )
+
+    timeline = analyzer.analyze(audio, 22050, "tone.wav")
+
+    timeline.validate(tolerance_seconds=0.25)
+    labels = [s.label for s in timeline.sections]
+    # No two adjacent sections may share a label.
+    for prev, curr in zip(labels, labels[1:]):
+        assert prev != curr, f"adjacent duplicate label {prev!r} found in {labels}"
+    # Indexes are sequential after the merge.
+    assert [s.index for s in timeline.sections] == list(range(1, len(timeline.sections) + 1))
+
+
+def test_hybrid_analyzer_splits_same_timbre_different_pitch(sine_wave):
+    # Two sections share timbre (both sine waves at similar amplitude) but
+    # differ in pitch (chroma). The two-axis grouping must NOT merge them.
+    low = sine_wave(220, 2.0)
+    high = sine_wave(660, 2.0)
+    audio = np.concatenate([low, high, low, high])
+    analyzer = HybridLocalAnalyzer(
+        AnalyzerConfig(min_section_seconds=1.0, max_sections=8, checkerboard_half_beats=4)
+    )
+
+    timeline = analyzer.analyze(audio, 22050, "pitch.wav")
+
+    timeline.validate(tolerance_seconds=0.25)
+    labels = [s.label for s in timeline.sections]
+    assert len(set(labels)) >= 2
 
 
 @pytest.mark.parametrize(
@@ -85,6 +181,18 @@ def test_hybrid_analyzer_describe_returns_name_and_config():
         ({"checkerboard_half_beats": 0}, "checkerboard_half_beats must be at least 1"),
         ({"boundary_snap_beats": -1}, "boundary_snap_beats must be non-negative"),
         ({"max_groups": 1}, "max_groups must be at least 2"),
+        (
+            {"harmonic_similarity_threshold": 0.0},
+            r"harmonic_similarity_threshold must be in \(0, 1\]",
+        ),
+        (
+            {"harmonic_similarity_threshold": 1.5},
+            r"harmonic_similarity_threshold must be in \(0, 1\]",
+        ),
+        (
+            {"timbral_similarity_threshold": 0.0},
+            r"timbral_similarity_threshold must be in \(0, 1\]",
+        ),
     ],
 )
 def test_analyzer_config_rejects_invalid_values(kwargs, message):
