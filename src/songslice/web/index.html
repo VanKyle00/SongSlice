@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SongSlice</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <main class="app-shell">
+      <section class="panel upload-panel">
+        <div>
+          <h1>SongSlice</h1>
+          <p class="subtitle">Local automatic A/B/C section slicing for audio files.</p>
+        </div>
+        <form id="upload-form">
+          <label class="file-picker">
+            <span>Choose audio file</span>
+            <input id="audio-file" type="file" accept="audio/*" required>
+          </label>
+          <div class="settings">
+            <label>
+              <span>Min section seconds</span>
+              <input id="min-section-seconds" type="number" value="8" min="1" step="0.5">
+            </label>
+            <label>
+              <span>Max sections</span>
+              <input id="max-sections" type="number" value="16" min="1" max="40">
+            </label>
+          </div>
+          <button id="analyze-button" type="submit">Analyze</button>
+        </form>
+      </section>
+
+      <section class="panel result-panel">
+        <div class="status-row">
+          <h2>Result</h2>
+          <span id="status">Waiting for audio</span>
+        </div>
+        <div id="summary" class="summary"></div>
+        <ol id="timeline" class="timeline"></ol>
+        <div id="downloads" class="downloads"></div>
+      </section>
+    </main>
+    <script src="/app.js"></script>
+  </body>
+</html>

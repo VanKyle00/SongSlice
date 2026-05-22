@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
+import uvicorn
 
 from songslice.pipeline import analyze_file
 
@@ -39,3 +40,13 @@ def analyze(
     typer.echo(f"Detected structure: {result.timeline.structure}")
     typer.echo(f"Exported {len(result.timeline.sections)} slices to {result.output_dir}")
     typer.echo(f"Overall confidence: {result.timeline.overall_confidence:.2f}")
+
+
+@app.command()
+def serve(
+    host: str = typer.Option("127.0.0.1", help="Host for the local web app."),
+    port: int = typer.Option(8000, help="Port for the local web app."),
+) -> None:
+    """Run the local SongSlice web app."""
+    typer.echo(f"Serving SongSlice at http://{host}:{port}")
+    uvicorn.run("songslice.api:app", host=host, port=port)
