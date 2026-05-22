@@ -28,6 +28,7 @@ class Section:
     boundary_confidence: float
     group_confidence: float
     slice_file: str | None = None
+    snapped_to_beat: bool | None = None
 
     @property
     def duration_seconds(self) -> float:
@@ -37,7 +38,7 @@ class Section:
         return replace(self, slice_file=slice_file)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "index": self.index,
             "label": self.label,
             "start_seconds": self.start_seconds,
@@ -47,6 +48,9 @@ class Section:
             "group_confidence": self.group_confidence,
             "slice_file": self.slice_file,
         }
+        if self.snapped_to_beat is not None:
+            payload["snapped_to_beat"] = self.snapped_to_beat
+        return payload
 
 
 @dataclass(frozen=True)
@@ -55,6 +59,7 @@ class SectionTimeline:
     duration_seconds: float
     overall_confidence: float
     sections: Sequence[Section] = field(default_factory=tuple)
+    estimated_tempo_bpm: float | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "sections", tuple(self.sections))
@@ -103,10 +108,13 @@ class SectionTimeline:
         return replace(self, sections=sections)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "source_file": self.source_file,
             "duration_seconds": self.duration_seconds,
             "overall_confidence": self.overall_confidence,
             "structure": self.structure,
             "sections": [section.to_dict() for section in self.sections],
         }
+        if self.estimated_tempo_bpm is not None:
+            payload["estimated_tempo_bpm"] = self.estimated_tempo_bpm
+        return payload

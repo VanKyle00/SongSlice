@@ -139,3 +139,38 @@ def test_timeline_rejects_non_finite_tolerance(tolerance_seconds):
 
     with pytest.raises(TimelineValidationError, match="tolerance_seconds must be finite"):
         timeline.validate(tolerance_seconds=tolerance_seconds)
+
+
+def test_section_serializes_snapped_to_beat_when_set():
+    from songslice.models import Section
+
+    snapped = Section(1, "A", 0.0, 2.0, 0.8, 0.7, snapped_to_beat=True)
+    not_snapped = Section(2, "B", 2.0, 4.0, 0.8, 0.7)
+
+    assert snapped.to_dict()["snapped_to_beat"] is True
+    assert "snapped_to_beat" not in not_snapped.to_dict()
+
+
+def test_timeline_serializes_estimated_tempo_when_set():
+    from songslice.models import Section, SectionTimeline
+
+    sections = [
+        Section(1, "A", 0.0, 2.0, 0.8, 0.7),
+        Section(2, "B", 2.0, 4.0, 0.8, 0.7),
+    ]
+    with_tempo = SectionTimeline(
+        source_file="song.wav",
+        duration_seconds=4.0,
+        overall_confidence=0.7,
+        sections=sections,
+        estimated_tempo_bpm=120.0,
+    )
+    without_tempo = SectionTimeline(
+        source_file="song.wav",
+        duration_seconds=4.0,
+        overall_confidence=0.7,
+        sections=sections,
+    )
+
+    assert with_tempo.to_dict()["estimated_tempo_bpm"] == 120.0
+    assert "estimated_tempo_bpm" not in without_tempo.to_dict()
