@@ -32,8 +32,6 @@ def test_hybrid_analyzer_groups_repeated_synthetic_sections(sine_wave):
         AnalyzerConfig(
             min_section_seconds=1.0,
             max_sections=8,
-            novelty_percentile=55.0,
-            similarity_threshold=0.84,
         )
     )
 
@@ -71,15 +69,22 @@ def test_hybrid_analyzer_honors_single_section_limit(sine_wave):
         ({"min_section_seconds": 0.0}, "min_section_seconds must be greater than 0"),
         ({"max_sections": 0}, "max_sections must be at least 1"),
         ({"hop_length": 0}, "hop_length must be greater than 0"),
-        ({"novelty_percentile": -0.1}, "novelty_percentile must be between 0 and 100"),
-        ({"novelty_percentile": 100.1}, "novelty_percentile must be between 0 and 100"),
-        ({"similarity_threshold": -0.1}, "similarity_threshold must be between 0 and 1"),
-        ({"similarity_threshold": 1.1}, "similarity_threshold must be between 0 and 1"),
+        ({"checkerboard_half_beats": 0}, "checkerboard_half_beats must be at least 1"),
+        ({"boundary_snap_beats": -1}, "boundary_snap_beats must be non-negative"),
+        ({"max_groups": 1}, "max_groups must be at least 2"),
     ],
 )
 def test_analyzer_config_rejects_invalid_values(kwargs, message):
     with pytest.raises(ValueError, match=message):
         AnalyzerConfig(**kwargs)
+
+
+def test_analyzer_config_accepts_new_defaults():
+    config = AnalyzerConfig()
+    assert config.use_beat_sync is True
+    assert config.checkerboard_half_beats == 16
+    assert config.boundary_snap_beats == 2
+    assert config.max_groups == 8
 
 
 @pytest.mark.parametrize(
