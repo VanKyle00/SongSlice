@@ -8,5 +8,6 @@ dist/
 build/
 *.egg-info/
 exports/
+.songslice/
 .superpowers/
 .worktrees/
