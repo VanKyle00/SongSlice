@@ -1,6 +1,9 @@
 # SongSlice
 
-SongSlice is a local automatic audio section slicer. It analyzes an audio file, groups repeated musical sections into neutral labels such as `A`, `B`, and `C`, exports sliced WAV files, and writes `sections.json` plus `sections.csv`.
+Local automatic audio section slicer. Takes an audio file, finds the section
+boundaries, groups repeated sections under shared labels (`A`, `B`, `C`, …),
+exports each section as a WAV slice, and writes `sections.json` plus
+`sections.csv`. Runs entirely on your machine — no cloud, no upload.
 
 ## Install
 
@@ -8,39 +11,56 @@ SongSlice is a local automatic audio section slicer. It analyzes an audio file, 
 python -m pip install -e ".[dev]"
 ```
 
+Python 3.11+ recommended.
+
 ## CLI
+
+### `songslice analyze`
+
+Slice an audio file into labeled sections.
 
 ```powershell
 songslice analyze .\song.wav --out .\exports
 ```
 
-Useful options:
+Options:
 
-```powershell
-songslice analyze .\song.wav --out .\exports --min-section-seconds 8 --max-sections 16
+| Flag | Default | Description |
+|---|---|---|
+| `--out`, `-o` | `exports` | Output directory for slices + metadata. |
+| `--min-section-seconds` | `8.0` | Minimum section duration. Larger values force coarser segmentation. |
+| `--max-sections` | `16` | Hard cap on the number of sections. |
+| `--harm-threshold` | `0.5` | Mean harmonic correlation required to group two segments under the same label. |
+| `--timb-threshold` | `0.5` | Same, on the timbral axis. Both must pass. |
+
+A run prints a one-line summary:
+
+```
+Detected structure: Intro B C D B E D F G H D
+Exported 11 slices to .\exports
+Overall confidence: 0.63
 ```
 
-## Web App
+### `songslice serve`
+
+Run the local web app for upload + browser-based workflow.
 
 ```powershell
 songslice serve --port 8000
 ```
 
-Open `http://127.0.0.1:8000`, upload an audio file, and download the slices and metadata.
+Then open `http://127.0.0.1:8000`.
 
-## Output
+### `songslice bench`
 
-SongSlice writes:
+Score the analyzer against ground-truth annotations (SALAMI / Isophonics
+formats). Useful when iterating on the analyzer.
 
-- Ordered WAV slices such as `01_A_0m00s-0m18s.wav`.
-- `sections.json` with source file, duration, confidence, structure, and section details.
-- `sections.csv` with one row per section.
+```powershell
+songslice bench --manifest .\bench_manifest.toml --report .\bench-report.json
+```
 
-## Benchmarking
-
-`songslice bench` scores an analyzer against ground-truth annotations using `mir_eval`. Annotations from SALAMI and Isophonics are supported.
-
-Create a TOML manifest pointing at your local audio + annotation files:
+The manifest is TOML:
 
 ```toml
 [[tracks]]
@@ -48,22 +68,107 @@ id = "SALAMI_10"
 audio = "C:/Music/salami/10.mp3"
 annotations = "C:/datasets/salami-data-public/annotations/10/parsed/textfile1_uppercase.txt"
 format = "salami"
-
-[[tracks]]
-id = "isophonics_beatles_let_it_be"
-audio = "C:/Music/Beatles/Let It Be.flac"
-annotations = "C:/datasets/isophonics/beatles/seglab/Let_It_Be.lab"
-format = "isophonics"
 ```
 
-Then run:
+Reports per-track boundary F-measure at ±0.5 s and ±3 s plus pairwise label
+F-measure, then a corpus mean.
+
+## Output
+
+For an input `song.wav`, the output directory contains:
+
+- Ordered WAV slices: `01_Intro_0m00s-0m19s.wav`, `02_B_0m19s-0m33s.wav`, …
+- `sections.json` — source file, duration, overall confidence, detected
+  structure string, and per-section detail (label, start/end, durations,
+  boundary + group confidences, beat-snap flag).
+- `sections.csv` — one row per section, same fields.
+
+Labels are letters `A`, `B`, `C`, … assigned in temporal order, with the
+special label `Intro` when the first section is detected to be instrumental
+(see below).
+
+## How it works
+
+1. **Decode + resample.** Audio is loaded at 22 050 Hz mono.
+2. **Feature extraction.** HPSS-separated harmonic + percussive components;
+   chroma CENS (key/chord profile), MFCC (timbre), RMS, spectral centroid,
+   and harmonic-RMS (voice-activity proxy) at hop-rate.
+3. **Beat tracking.** Frame features synced to detected beats; downstream
+   work happens on beat-segments.
+4. **Boundary detection.** Foote checkerboard novelty on a combined
+   chroma + MFCC self-similarity matrix; boundary candidates picked from
+   novelty peaks. Candidates are re-ranked by a vocal-change score — peaks
+   where the harmonic component's energy shifts (voice entering/leaving) get
+   boosted.
+5. **Beat snapping.** Each surviving boundary snaps to the nearest beat when
+   close enough.
+6. **Section grouping.** Each segment gets two feature blocks:
+   - **Harmonic** (chroma mean + std, 24 dims)
+   - **Timbral** (MFCC + RMS + centroid means and stds, 28 dims)
+
+   Pairwise Pearson correlation between segments on each axis. Two-axis
+   average-linkage agglomerative grouping: groups merge only when their
+   cross-group mean correlation passes BOTH axis thresholds. `max_groups`
+   caps the result.
+7. **Adjacent merge.** Consecutive sections with the same label collapse
+   into one.
+8. **Intro labeling.** If the first section has notably lower MFCC
+   mid-coefficient variability than the next section (voices wiggle the
+   spectral envelope more than sustained instruments) AND the two sections
+   are feature-different, the first section's label becomes `Intro`.
+9. **Export.** WAV slices, JSON, CSV.
+
+## Tuning
+
+If the default analysis under- or over-segments a particular track:
+
+- **Too many short sections within what's perceptually one part?** Raise
+  `--min-section-seconds` (try 15 or 20). Forces detected boundaries to be
+  further apart.
+- **Two sections wrongly grouped under the same label?** Raise
+  `--harm-threshold` and `--timb-threshold` (try 0.6 or 0.7). Stricter
+  "same-as" requirement.
+- **Repeated sections wrongly given different labels?** Lower the thresholds
+  (try 0.4 / 0.4).
+- **Too many sections overall?** Lower `--max-sections`.
+
+## Limitations
+
+The analyzer uses classical DSP features (chroma, MFCC, RMS, spectral
+centroid, HPSS-derived voice proxy) plus structural clustering — not a
+trained section-classification model. Concrete consequences:
+
+- **Subtle verse-to-chorus transitions can be missed**, especially in genres
+  with continuous dynamics (shoegaze, dream-pop, ambient pop). Songs where
+  the chorus enters by gradually layering instruments often produce a
+  weaker novelty peak at the section entry than at sharper mid-section
+  events (drum entries, chord-progression cadences). Tuning
+  `--min-section-seconds` can help; sometimes no automatic setting matches
+  human perception exactly.
+- **The `Intro` heuristic uses MFCC mid-coefficient variability** as a
+  proxy for vocal vs. instrumental content. It's not real voice-activity
+  detection — a section with a busy lead instrument (saxophone solo, fast
+  guitar) may register as "vocal-like" and skip the `Intro` rebrand. A
+  section with a steady synth and no vocals will register as instrumental
+  and get the rebrand. This works for the common case but isn't infallible.
+- **Labels are structural, not semantic.** A `B` section is "everything
+  grouped under letter B," not specifically "verse" or "chorus." Two
+  sections sharing a label mean only that the analyzer found them
+  musically similar; the meaning is whatever the song's actual structure
+  is.
+- **No support for stems or multi-track input** — analysis is on the mixed
+  audio.
+- **Long sections (multiple minutes) of homogeneous content** may produce
+  fewer boundaries than a human listener expects; conversely,
+  arrangement-heavy sections with internal variation may be over-split.
+
+## Tests
 
 ```powershell
-songslice bench --manifest .\bench_manifest.toml --report .\bench-report.json
+python -m pytest tests/
 ```
 
-The command prints a per-track table with boundary F-measure at ±0.5 s and ±3 s plus pairwise label F-measure, and writes the full report as JSON when `--report` is given. `mir_eval` is installed via the `[dev]` extras: `pip install -e ".[dev]"`.
-
-## Local Analysis
-
-All analysis runs on the local machine. The first analyzer combines DSP features, structural novelty, and similarity grouping. Labels are neutral form labels, not guaranteed semantic names like verse or chorus.
+The suite covers feature extraction edge cases, boundary detection
+fallbacks, two-axis discrimination (same pitch / different timbre and
+vice versa), adjacent-duplicate merging, intro labeling, CLI invocation,
+metadata writing, and the bench scorer.

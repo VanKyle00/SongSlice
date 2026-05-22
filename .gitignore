@@ -11,3 +11,5 @@ exports/
 .songslice/
 .superpowers/
 .worktrees/
+docs/
+test_downloads/
