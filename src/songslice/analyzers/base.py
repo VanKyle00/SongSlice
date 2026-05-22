@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -13,8 +13,10 @@ class AnalyzerConfig:
     min_section_seconds: float = 8.0
     max_sections: int = 16
     hop_length: int = 512
-    novelty_percentile: float = 75.0
-    similarity_threshold: float = 0.9
+    use_beat_sync: bool = True
+    checkerboard_half_beats: int = 16
+    boundary_snap_beats: int = 2
+    max_groups: int = 8
 
     def __post_init__(self) -> None:
         if not self.min_section_seconds > 0:
@@ -23,14 +25,20 @@ class AnalyzerConfig:
             raise ValueError("max_sections must be at least 1")
         if not self.hop_length > 0:
             raise ValueError("hop_length must be greater than 0")
-        if not 0 <= self.novelty_percentile <= 100:
-            raise ValueError("novelty_percentile must be between 0 and 100")
-        if not 0 <= self.similarity_threshold <= 1:
-            raise ValueError("similarity_threshold must be between 0 and 1")
+        if not self.checkerboard_half_beats >= 1:
+            raise ValueError("checkerboard_half_beats must be at least 1")
+        if self.boundary_snap_beats < 0:
+            raise ValueError("boundary_snap_beats must be non-negative")
+        if not self.max_groups >= 2:
+            raise ValueError("max_groups must be at least 2")
 
 
 class Analyzer(Protocol):
     name: str
+    supports_beat_sync: bool
 
     def analyze(self, audio: np.ndarray, sr: int, source_file: str) -> SectionTimeline:
+        ...
+
+    def describe(self) -> dict[str, Any]:
         ...

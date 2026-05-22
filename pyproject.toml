@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
   "httpx>=0.27",
+  "mir_eval>=0.7",
   "pytest>=8.2"
 ]
 
