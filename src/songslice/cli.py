@@ -17,10 +17,17 @@ def main() -> None:
 
 @app.command()
 def analyze(
-    input_file: Path = typer.Argument(..., exists=True, readable=True, help="Audio file to analyze."),
+    input_file: Path = typer.Argument(
+        ...,
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+        readable=True,
+        help="Audio file to analyze.",
+    ),
     out: Path = typer.Option(Path("exports"), "--out", "-o", help="Output directory."),
-    min_section_seconds: float = typer.Option(8.0, help="Minimum section duration."),
-    max_sections: int = typer.Option(16, help="Maximum number of sections."),
+    min_section_seconds: float = typer.Option(8.0, min=0.001, help="Minimum section duration."),
+    max_sections: int = typer.Option(16, min=1, help="Maximum number of sections."),
 ) -> None:
     """Analyze an audio file and export A/B/C slices plus metadata."""
     result = analyze_file(
