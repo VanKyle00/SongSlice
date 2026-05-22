@@ -85,3 +85,77 @@ def test_cli_rejects_invalid_max_sections_before_analysis(tmp_path, monkeypatch)
 
     assert result.exit_code != 0
     assert calls == []
+
+
+import json
+import textwrap
+
+
+def test_cli_bench_runs_against_manifest(tmp_path, sine_wave, write_wav):
+    audio_path = tmp_path / "abab.wav"
+    annot_path = tmp_path / "abab.lab"
+    section_a_partial = sine_wave(220, 1.5)
+    section_b_partial = sine_wave(440, 1.5)
+    import numpy as np
+
+    write_wav(audio_path, np.concatenate([section_a_partial, section_b_partial, section_a_partial, section_b_partial]), 22050)
+    annot_path.write_text("0.0 1.5 A\n1.5 3.0 B\n3.0 4.5 A\n4.5 6.0 B\n", encoding="utf-8")
+
+    manifest = tmp_path / "manifest.toml"
+    manifest.write_text(
+        textwrap.dedent(
+            f"""
+            [[tracks]]
+            id = "abab"
+            audio = "{audio_path.as_posix()}"
+            annotations = "{annot_path.as_posix()}"
+            format = "isophonics"
+            """
+        ).strip(),
+        encoding="utf-8",
+    )
+    report_path = tmp_path / "report.json"
+
+    result = CliRunner().invoke(
+        app,
+        [
+            "bench",
+            "--manifest",
+            str(manifest),
+            "--report",
+            str(report_path),
+            "--min-section-seconds",
+            "1.0",
+            "--max-sections",
+            "8",
+        ],
+    )
+
+    assert result.exit_code == 0, result.stdout
+    assert "abab" in result.stdout
+    assert "mean" in result.stdout
+    assert report_path.exists()
+    payload = json.loads(report_path.read_text(encoding="utf-8"))
+    assert payload["tracks"][0]["id"] == "abab"
+    assert "boundary_f_3" in payload["tracks"][0]
+    assert "corpus" in payload
+
+
+def test_cli_bench_exits_1_when_no_tracks_succeed(tmp_path):
+    manifest = tmp_path / "empty.toml"
+    manifest.write_text(
+        textwrap.dedent(
+            f"""
+            [[tracks]]
+            id = "ghost"
+            audio = "{(tmp_path / 'no.wav').as_posix()}"
+            annotations = "{(tmp_path / 'no.lab').as_posix()}"
+            format = "isophonics"
+            """
+        ).strip(),
+        encoding="utf-8",
+    )
+
+    result = CliRunner().invoke(app, ["bench", "--manifest", str(manifest)])
+
+    assert result.exit_code == 1
