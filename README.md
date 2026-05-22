@@ -7,11 +7,31 @@ exports each section as a WAV slice, and writes `sections.json` plus
 
 ## Install
 
+Requires Python 3.11+ and `pip`.
+
+### From GitHub (recommended for users)
+
 ```powershell
+python -m pip install "git+https://github.com/VanKyle00/SongSlice.git"
+```
+
+This installs the `songslice` CLI directly from this repo. No clone required.
+
+### From a clone (recommended for development)
+
+```powershell
+git clone https://github.com/VanKyle00/SongSlice.git
+cd SongSlice
 python -m pip install -e ".[dev]"
 ```
 
-Python 3.11+ recommended.
+The `[dev]` extra pulls in test and benchmarking dependencies (`pytest`, `mir_eval`). Use plain `python -m pip install -e .` if you only want the runtime.
+
+### Verify the install
+
+```powershell
+songslice --help
+```
 
 ## CLI
 
