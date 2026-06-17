@@ -66,8 +66,7 @@ class HybridLocalAnalyzer:
                 "checkerboard_half_beats": self.config.checkerboard_half_beats,
                 "boundary_snap_beats": self.config.boundary_snap_beats,
                 "max_groups": self.config.max_groups,
-                "harmonic_similarity_threshold": self.config.harmonic_similarity_threshold,
-                "timbral_similarity_threshold": self.config.timbral_similarity_threshold,
+                "n_label_groups": self.config.n_label_groups,
             },
         }
 

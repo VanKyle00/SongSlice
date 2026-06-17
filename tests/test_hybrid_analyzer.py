@@ -74,8 +74,7 @@ def test_hybrid_analyzer_describe_returns_name_and_config():
     assert description["supports_beat_sync"] is True
     assert description["config"]["min_section_seconds"] == 4.0
     assert description["config"]["max_sections"] == 10
-    assert description["config"]["harmonic_similarity_threshold"] == 0.5
-    assert description["config"]["timbral_similarity_threshold"] == 0.5
+    assert description["config"]["n_label_groups"] is None
 
 
 def _white_noise(seconds: float, sr: int = 22050, seed: int = 0) -> np.ndarray:
@@ -181,18 +180,7 @@ def test_hybrid_analyzer_splits_same_timbre_different_pitch(sine_wave):
         ({"checkerboard_half_beats": 0}, "checkerboard_half_beats must be at least 1"),
         ({"boundary_snap_beats": -1}, "boundary_snap_beats must be non-negative"),
         ({"max_groups": 1}, "max_groups must be at least 2"),
-        (
-            {"harmonic_similarity_threshold": 0.0},
-            r"harmonic_similarity_threshold must be in \(0, 1\]",
-        ),
-        (
-            {"harmonic_similarity_threshold": 1.5},
-            r"harmonic_similarity_threshold must be in \(0, 1\]",
-        ),
-        (
-            {"timbral_similarity_threshold": 0.0},
-            r"timbral_similarity_threshold must be in \(0, 1\]",
-        ),
+        ({"n_label_groups": 0}, "n_label_groups must be at least 1"),
     ],
 )
 def test_analyzer_config_rejects_invalid_values(kwargs, message):
@@ -206,6 +194,7 @@ def test_analyzer_config_accepts_new_defaults():
     assert config.checkerboard_half_beats == 16
     assert config.boundary_snap_beats == 2
     assert config.max_groups == 8
+    assert config.n_label_groups is None
 
 
 @pytest.mark.parametrize(
