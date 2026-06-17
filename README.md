@@ -50,8 +50,7 @@ Options:
 | `--out`, `-o` | `exports` | Output directory for slices + metadata. |
 | `--min-section-seconds` | `8.0` | Minimum section duration. Larger values force coarser segmentation. |
 | `--max-sections` | `16` | Hard cap on the number of sections. |
-| `--harm-threshold` | `0.5` | Mean harmonic correlation required to group two segments under the same label. |
-| `--timb-threshold` | `0.5` | Same, on the timbral axis. Both must pass. |
+| `--label-groups` | `auto` | Number of distinct section labels. Default auto-selects from the affinity eigengap. A forced value is capped at 8 (and at the number of detected sections). |
 
 A run prints a one-line summary:
 
@@ -126,10 +125,13 @@ special label `Intro` when the first section is detected to be instrumental
    - **Harmonic** (chroma mean + std, 24 dims)
    - **Timbral** (MFCC + RMS + centroid means and stds, 28 dims)
 
-   Pairwise Pearson correlation between segments on each axis. Two-axis
-   average-linkage agglomerative grouping: groups merge only when their
-   cross-group mean correlation passes BOTH axis thresholds. `max_groups`
-   caps the result.
+   Pairwise Pearson correlation on each axis yields a harmonic and a timbral
+   affinity. Their element-wise product — high only when BOTH axes agree —
+   is the affinity for **spectral clustering**: segments are partitioned by
+   normalized-cut clustering of the affinity's Laplacian, with the number of
+   label groups taken from the eigengap (capped internally at 8). Pass
+   `--label-groups N` to force a specific count. This follows McFee & Ellis,
+   "Analyzing song structure with spectral clustering" (ISMIR 2014).
 7. **Adjacent merge.** Consecutive sections with the same label collapse
    into one.
 8. **Intro labeling.** If the first section has notably lower MFCC
@@ -145,11 +147,10 @@ If the default analysis under- or over-segments a particular track:
 - **Too many short sections within what's perceptually one part?** Raise
   `--min-section-seconds` (try 15 or 20). Forces detected boundaries to be
   further apart.
-- **Two sections wrongly grouped under the same label?** Raise
-  `--harm-threshold` and `--timb-threshold` (try 0.6 or 0.7). Stricter
-  "same-as" requirement.
-- **Repeated sections wrongly given different labels?** Lower the thresholds
-  (try 0.4 / 0.4).
+- **Two sections wrongly grouped under the same label?** Force a finer split:
+  set `--label-groups` one higher than the detected label count.
+- **Repeated sections wrongly given different labels?** Force a coarser
+  grouping: set `--label-groups` one lower.
 - **Too many sections overall?** Lower `--max-sections`.
 
 ## Limitations
@@ -181,6 +182,26 @@ trained section-classification model. Concrete consequences:
 - **Long sections (multiple minutes) of homogeneous content** may produce
   fewer boundaries than a human listener expects; conversely,
   arrangement-heavy sections with internal variation may be over-split.
+
+## Future work
+
+The grouping step is classical spectral clustering. A learned model could do
+better, especially at distinguishing *functional* sections (verse vs chorus)
+rather than only structural similarity. The natural next step is an optional
+trained analyzer behind the existing `Analyzer` interface, following:
+
+> Morgan Buisson, Brian McFee, Slim Essid. "Using Pairwise Link Prediction and
+> Graph Attention Networks for Music Structure Analysis." ISMIR 2024.
+> Code: https://github.com/morgan76/LinkSeg
+
+That method is lightweight (<330K parameters, runs locally) and is strongest at
+structural grouping and section labeling — the same axis this release improves
+with DSP. Boundary detection would stay with the current novelty-based stage.
+
+## Attribution
+
+- Section grouping uses spectral clustering after Brian McFee and Daniel P. W.
+  Ellis, "Analyzing song structure with spectral clustering," ISMIR 2014.
 
 ## Tests
 

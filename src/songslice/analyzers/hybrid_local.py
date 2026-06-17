@@ -8,11 +8,17 @@ import librosa
 import numpy as np
 from scipy.signal import find_peaks
 
+from sklearn.cluster import KMeans
+
 from songslice.analyzers.base import AnalyzerConfig
 from songslice.models import Section, SectionTimeline
 
 
 logger = logging.getLogger(__name__)
+
+# Affinity at or above this is treated as "same group" in the 2-segment case,
+# where the eigengap heuristic is undefined.
+_GROUP_AFFINITY_FLOOR = 0.5
 
 
 def _letter(index: int) -> str:
@@ -60,8 +66,7 @@ class HybridLocalAnalyzer:
                 "checkerboard_half_beats": self.config.checkerboard_half_beats,
                 "boundary_snap_beats": self.config.boundary_snap_beats,
                 "max_groups": self.config.max_groups,
-                "harmonic_similarity_threshold": self.config.harmonic_similarity_threshold,
-                "timbral_similarity_threshold": self.config.timbral_similarity_threshold,
+                "n_label_groups": self.config.n_label_groups,
             },
         }
 
@@ -495,71 +500,69 @@ class HybridLocalAnalyzer:
         harm_sim: np.ndarray,
         timb_sim: np.ndarray,
     ) -> tuple[list[list[int]], np.ndarray]:
-        """Two-axis average-linkage agglomerative grouping.
+        """Group segments by spectral clustering of the two-axis affinity.
 
-        Two groups merge iff their cross-group MEAN harmonic and MEAN timbral
-        similarity both meet their thresholds (each axis evaluated
-        independently). Among eligible merges we greedily pick the one with
-        the highest combined cross-mean score until no eligible merges remain.
-        Average linkage tolerates a few low-similarity outlier pairs (e.g. a
-        chorus iteration with extra ad-libs), unlike complete linkage which
-        would refuse the merge.
-
-        Once that converges, ``max_groups`` is enforced by repeatedly merging
-        whichever two remaining groups have the highest combined cross-mean
-        score, regardless of threshold, until the cap is met.
+        The affinity ``W = max(harm, 0) * max(timb, 0)`` is high only when BOTH
+        the harmonic and timbral axes agree, which preserves the two-axis
+        discrimination. Segments are partitioned by normalized-cut spectral
+        clustering of ``W`` (McFee & Ellis, "Analyzing song structure with
+        spectral clustering", ISMIR 2014). The number of groups is taken from
+        the Laplacian eigengap unless ``config.n_label_groups`` forces it, and
+        is capped by ``min(max_groups, n)``.
         """
         n = harm_sim.shape[0]
         harm_pos = np.clip(harm_sim, 0.0, 1.0)
         timb_pos = np.clip(timb_sim, 0.0, 1.0)
         combined = harm_pos * timb_pos
 
-        groups: list[list[int]] = [[i] for i in range(n)]
+        if n <= 1:
+            return [[i] for i in range(n)], combined
 
-        def cross_means(a_members: list[int], b_members: list[int]) -> tuple[float, float]:
-            h = float(np.mean([harm_sim[i, j] for i in a_members for j in b_members]))
-            t = float(np.mean([timb_sim[i, j] for i in a_members for j in b_members]))
-            return h, t
+        k_max = min(self.config.max_groups, n)
+        override = self.config.n_label_groups
 
-        def cross_combined(a_members: list[int], b_members: list[int]) -> float:
-            return float(np.mean([combined[i, j] for i in a_members for j in b_members]))
+        if n == 2:
+            if override is not None:
+                k = int(np.clip(override, 1, k_max))
+                groups = [[0, 1]] if k == 1 else [[0], [1]]
+            elif combined[0, 1] >= _GROUP_AFFINITY_FLOOR:
+                groups = [[0, 1]]
+            else:
+                groups = [[0], [1]]
+            return groups, combined
 
-        while True:
-            best_score = -1.0
-            best_pair: tuple[int, int] | None = None
-            for a in range(len(groups)):
-                for b in range(a + 1, len(groups)):
-                    h_mean, t_mean = cross_means(groups[a], groups[b])
-                    if h_mean < self.config.harmonic_similarity_threshold:
-                        continue
-                    if t_mean < self.config.timbral_similarity_threshold:
-                        continue
-                    score = cross_combined(groups[a], groups[b])
-                    if score > best_score:
-                        best_score = score
-                        best_pair = (a, b)
-            if best_pair is None:
-                break
-            a, b = best_pair
-            groups[a].extend(groups[b])
-            groups.pop(b)
+        # Symmetric normalized Laplacian L = I - D^{-1/2} W D^{-1/2}.
+        weights = combined.copy()
+        np.fill_diagonal(weights, 0.0)
+        degree = np.maximum(weights.sum(axis=1), 1e-10)
+        d_inv_sqrt = 1.0 / np.sqrt(degree)
+        laplacian = np.eye(n) - (d_inv_sqrt[:, None] * weights * d_inv_sqrt[None, :])
+        eigenvalues, eigenvectors = np.linalg.eigh(laplacian)
 
-        while len(groups) > self.config.max_groups:
-            best_score = -1.0
-            best_pair = None
-            for a in range(len(groups)):
-                for b in range(a + 1, len(groups)):
-                    score = cross_combined(groups[a], groups[b])
-                    if score > best_score:
-                        best_score = score
-                        best_pair = (a, b)
-            if best_pair is None:
-                break
-            a, b = best_pair
-            groups[a].extend(groups[b])
-            groups.pop(b)
+        if override is not None:
+            k = int(np.clip(override, 1, k_max))
+        else:
+            gaps = np.diff(eigenvalues[:k_max])
+            # Use the LAST occurrence of the maximum gap so that ties (which
+            # arise when disconnected singletons produce equal-size gaps at both
+            # ends of the spectrum) resolve toward more clusters rather than fewer.
+            k = (len(gaps) - int(np.argmax(gaps[::-1]))) if gaps.size else 1
+            k = max(1, min(k, k_max))
 
-        return groups, combined
+        if k <= 1:
+            return [list(range(n))], combined
+        if k >= n:
+            return [[i] for i in range(n)], combined
+
+        embedding = eigenvectors[:, :k]
+        norms = np.linalg.norm(embedding, axis=1, keepdims=True)
+        embedding = embedding / np.maximum(norms, 1e-10)
+        cluster_ids = KMeans(n_clusters=k, random_state=0, n_init=10).fit_predict(embedding)
+
+        groups_by_id: dict[int, list[int]] = {}
+        for seg_index, cluster_id in enumerate(cluster_ids):
+            groups_by_id.setdefault(int(cluster_id), []).append(seg_index)
+        return [groups_by_id[cid] for cid in sorted(groups_by_id)], combined
 
     def _assign_labels(
         self,

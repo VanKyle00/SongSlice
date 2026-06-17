@@ -74,8 +74,7 @@ def test_hybrid_analyzer_describe_returns_name_and_config():
     assert description["supports_beat_sync"] is True
     assert description["config"]["min_section_seconds"] == 4.0
     assert description["config"]["max_sections"] == 10
-    assert description["config"]["harmonic_similarity_threshold"] == 0.5
-    assert description["config"]["timbral_similarity_threshold"] == 0.5
+    assert description["config"]["n_label_groups"] is None
 
 
 def _white_noise(seconds: float, sr: int = 22050, seed: int = 0) -> np.ndarray:
@@ -181,18 +180,7 @@ def test_hybrid_analyzer_splits_same_timbre_different_pitch(sine_wave):
         ({"checkerboard_half_beats": 0}, "checkerboard_half_beats must be at least 1"),
         ({"boundary_snap_beats": -1}, "boundary_snap_beats must be non-negative"),
         ({"max_groups": 1}, "max_groups must be at least 2"),
-        (
-            {"harmonic_similarity_threshold": 0.0},
-            r"harmonic_similarity_threshold must be in \(0, 1\]",
-        ),
-        (
-            {"harmonic_similarity_threshold": 1.5},
-            r"harmonic_similarity_threshold must be in \(0, 1\]",
-        ),
-        (
-            {"timbral_similarity_threshold": 0.0},
-            r"timbral_similarity_threshold must be in \(0, 1\]",
-        ),
+        ({"n_label_groups": 0}, "n_label_groups must be at least 1"),
     ],
 )
 def test_analyzer_config_rejects_invalid_values(kwargs, message):
@@ -206,6 +194,7 @@ def test_analyzer_config_accepts_new_defaults():
     assert config.checkerboard_half_beats == 16
     assert config.boundary_snap_beats == 2
     assert config.max_groups == 8
+    assert config.n_label_groups is None
 
 
 @pytest.mark.parametrize(
@@ -238,3 +227,63 @@ def test_hybrid_analyzer_beats_baseline_on_fixture():
 
     result = score(reference, predicted)
     assert result.boundary_f_3 >= 0.5
+
+
+def _grouping_analyzer(**kwargs) -> HybridLocalAnalyzer:
+    return HybridLocalAnalyzer(AnalyzerConfig(min_section_seconds=1.0, **kwargs))
+
+
+def _block_affinity() -> np.ndarray:
+    # 4 segments: {0,2} mutually similar, {1,3} mutually similar, cross-pairs not.
+    return np.array(
+        [
+            [1.0, 0.0, 0.9, 0.0],
+            [0.0, 1.0, 0.0, 0.9],
+            [0.9, 0.0, 1.0, 0.0],
+            [0.0, 0.9, 0.0, 1.0],
+        ]
+    )
+
+
+def test_group_segments_splits_two_clusters():
+    analyzer = _grouping_analyzer(max_groups=8)
+    affinity = _block_affinity()
+
+    groups, _ = analyzer._group_segments(affinity, affinity.copy())
+
+    assert sorted(sorted(g) for g in groups) == [[0, 2], [1, 3]]
+
+
+def test_group_segments_honors_n_label_groups_override():
+    analyzer = _grouping_analyzer(max_groups=8, n_label_groups=1)
+    affinity = _block_affinity()
+
+    groups, _ = analyzer._group_segments(affinity, affinity.copy())
+
+    assert len(groups) == 1
+    assert sorted(groups[0]) == [0, 1, 2, 3]
+
+
+def test_group_segments_is_deterministic():
+    analyzer = _grouping_analyzer(max_groups=8)
+    rng = np.random.default_rng(0)
+    base = rng.random((6, 6))
+    sym = np.clip((base + base.T) / 2.0, 0.0, 1.0)
+    np.fill_diagonal(sym, 1.0)
+
+    groups_a, _ = analyzer._group_segments(sym, sym.copy())
+    groups_b, _ = analyzer._group_segments(sym, sym.copy())
+
+    assert [sorted(g) for g in groups_a] == [sorted(g) for g in groups_b]
+
+
+def test_group_segments_two_segment_floor():
+    analyzer = _grouping_analyzer(max_groups=8)
+    high = np.array([[1.0, 0.8], [0.8, 1.0]])
+    low = np.array([[1.0, 0.2], [0.2, 1.0]])
+
+    groups_high, _ = analyzer._group_segments(high, high.copy())
+    groups_low, _ = analyzer._group_segments(low, low.copy())
+
+    assert sorted(sorted(g) for g in groups_high) == [[0, 1]]
+    assert sorted(sorted(g) for g in groups_low) == [[0], [1]]
