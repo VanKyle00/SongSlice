@@ -19,6 +19,7 @@ class AnalyzerConfig:
     max_groups: int = 8
     harmonic_similarity_threshold: float = 0.5
     timbral_similarity_threshold: float = 0.5
+    n_label_groups: int | None = None
 
     def __post_init__(self) -> None:
         if not self.min_section_seconds > 0:
@@ -37,6 +38,8 @@ class AnalyzerConfig:
             raise ValueError("harmonic_similarity_threshold must be in (0, 1]")
         if not 0.0 < self.timbral_similarity_threshold <= 1.0:
             raise ValueError("timbral_similarity_threshold must be in (0, 1]")
+        if self.n_label_groups is not None and self.n_label_groups < 1:
+            raise ValueError("n_label_groups must be at least 1")
 
 
 class Analyzer(Protocol):

@@ -238,3 +238,63 @@ def test_hybrid_analyzer_beats_baseline_on_fixture():
 
     result = score(reference, predicted)
     assert result.boundary_f_3 >= 0.5
+
+
+def _grouping_analyzer(**kwargs) -> HybridLocalAnalyzer:
+    return HybridLocalAnalyzer(AnalyzerConfig(min_section_seconds=1.0, **kwargs))
+
+
+def _block_affinity() -> np.ndarray:
+    # 4 segments: {0,2} mutually similar, {1,3} mutually similar, cross-pairs not.
+    return np.array(
+        [
+            [1.0, 0.0, 0.9, 0.0],
+            [0.0, 1.0, 0.0, 0.9],
+            [0.9, 0.0, 1.0, 0.0],
+            [0.0, 0.9, 0.0, 1.0],
+        ]
+    )
+
+
+def test_group_segments_splits_two_clusters():
+    analyzer = _grouping_analyzer(max_groups=8)
+    affinity = _block_affinity()
+
+    groups, _ = analyzer._group_segments(affinity, affinity.copy())
+
+    assert sorted(sorted(g) for g in groups) == [[0, 2], [1, 3]]
+
+
+def test_group_segments_honors_n_label_groups_override():
+    analyzer = _grouping_analyzer(max_groups=8, n_label_groups=1)
+    affinity = _block_affinity()
+
+    groups, _ = analyzer._group_segments(affinity, affinity.copy())
+
+    assert len(groups) == 1
+    assert sorted(groups[0]) == [0, 1, 2, 3]
+
+
+def test_group_segments_is_deterministic():
+    analyzer = _grouping_analyzer(max_groups=8)
+    rng = np.random.default_rng(0)
+    base = rng.random((6, 6))
+    sym = np.clip((base + base.T) / 2.0, 0.0, 1.0)
+    np.fill_diagonal(sym, 1.0)
+
+    groups_a, _ = analyzer._group_segments(sym, sym.copy())
+    groups_b, _ = analyzer._group_segments(sym, sym.copy())
+
+    assert [sorted(g) for g in groups_a] == [sorted(g) for g in groups_b]
+
+
+def test_group_segments_two_segment_floor():
+    analyzer = _grouping_analyzer(max_groups=8)
+    high = np.array([[1.0, 0.8], [0.8, 1.0]])
+    low = np.array([[1.0, 0.2], [0.2, 1.0]])
+
+    groups_high, _ = analyzer._group_segments(high, high.copy())
+    groups_low, _ = analyzer._group_segments(low, low.copy())
+
+    assert sorted(sorted(g) for g in groups_high) == [[0, 1]]
+    assert sorted(sorted(g) for g in groups_low) == [[0], [1]]
