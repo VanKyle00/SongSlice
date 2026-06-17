@@ -118,9 +118,10 @@ backward compatibility for these two flags.
 
 ## Dependencies
 
-- Add `scikit-learn` to `pyproject.toml` `dependencies`. It is already required
-  transitively by `librosa`, so this adds no new wheels — it makes the
-  dependency explicit and honest (we import `sklearn.cluster.KMeans` directly).
+- No `pyproject.toml` change. `scikit-learn>=1.4` is **already** an explicit
+  dependency (`pyproject.toml`), so importing `sklearn.cluster.KMeans` adds no
+  new install footprint. The Laplacian eigendecomposition uses `numpy`
+  (already imported in `hybrid_local.py`).
 
 ## README and attribution
 
@@ -175,11 +176,12 @@ repeat grouping, adjacent merge, intro labeling).
 
 ### Qualitative validation (no annotated corpus available)
 
-- Add a dev-only switch (e.g. an env var or a hidden flag) that prints the old
-  threshold-based labels next to the new spectral labels for a given track, so
-  the change can be eyeballed on real songs. This is a temporary development aid;
-  decide during planning whether it stays in the codebase or is removed before
-  finishing.
+- No dev-only switch is added to the codebase (that would mean keeping the old
+  grouper alive, contradicting the clean removal). Instead, **capture baseline
+  output before implementation**: run `songslice analyze` on one or more
+  user-supplied tracks on the current `master` and save the printed structure
+  string, then re-run after the change and compare. This leaves no cruft and
+  needs a real audio file the user supplies at execution time.
 
 ### Definition of done
 
@@ -190,13 +192,20 @@ repeat grouping, adjacent merge, intro labeling).
 
 ## Files in the blast radius
 
-- `src/songslice/analyzers/hybrid_local.py` — new grouping, `describe()`, citing comment.
+Confirmed by grepping every reference to the threshold names:
+
+- `src/songslice/analyzers/hybrid_local.py` — new `_group_segments`, `describe()`, citing comment, `KMeans` import, `_GROUP_AFFINITY_FLOOR` constant.
 - `src/songslice/analyzers/base.py` — `AnalyzerConfig` fields + validation.
-- `src/songslice/cli.py` — `analyze` flags.
-- `src/songslice/pipeline.py` — `analyze_file` parameters (confirm during planning).
-- `src/songslice/api.py` — web app parameters (confirm during planning).
-- `pyproject.toml` — add `scikit-learn`.
+- `src/songslice/cli.py` — `analyze` flags + `analyze_file` call.
+- `src/songslice/pipeline.py` — `analyze_file` parameters.
 - `README.md` — How it works, Tuning, flags, Future work, attribution.
-- `tests/test_hybrid_analyzer.py` — update + add tests.
+- `tests/test_hybrid_analyzer.py` — update config/describe tests + add spectral tests.
+
+**Not** in the blast radius (verified):
+
+- `src/songslice/api.py` — `create_job` never passes the thresholds; it forwards
+  only `min_section_seconds`/`max_sections`, so removing the threshold params
+  from `analyze_file` leaves it unaffected (web app uses the auto default).
+- `pyproject.toml` — `scikit-learn>=1.4` already declared.
 </content>
 </invoke>
