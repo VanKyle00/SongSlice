@@ -50,7 +50,7 @@ Options:
 | `--out`, `-o` | `exports` | Output directory for slices + metadata. |
 | `--min-section-seconds` | `8.0` | Minimum section duration. Larger values force coarser segmentation. |
 | `--max-sections` | `16` | Hard cap on the number of sections. |
-| `--label-groups` | `auto` | Number of distinct section labels. Default auto-selects from the affinity eigengap. |
+| `--label-groups` | `auto` | Number of distinct section labels. Default auto-selects from the affinity eigengap. A forced value is capped at 8 (and at the number of detected sections). |
 
 A run prints a one-line summary:
 
